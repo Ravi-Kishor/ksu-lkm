@@ -2,8 +2,8 @@ name: KernelSU / KernelSU-Next LKM CI
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '0 * * * *'
+  #schedule:
+    #- cron: '0 * * * *'
 
 env:
   GH_TOKEN: ${{ secrets.GH_TOKEN }}
