@@ -10,9 +10,9 @@ on:
         required: false
         default: "main"
       next_ref:
-        description: "KernelSU-Next branch or commit (default: next)"
+        description: "KernelSU-Next branch or commit (default: dev)"
         required: false
-        default: "next"
+        default: "dev"
       force_rebuild:
         description: "Force rebuild both modules"
         type: boolean
@@ -20,8 +20,6 @@ on:
         default: false
 
 env:
-  GH_USERNAME: cyberknight777
-  KSUPATCHER_REPO: akuatech/ksupatcher
   KERNEL_REPO: https://github.com/cyberknight777/dragonheart_kernel_motorola_cancunf.git
 
 jobs:
@@ -31,57 +29,26 @@ jobs:
       run_build: ${{ steps.resolve.outputs.run_build }}
       rebuild_ksu: ${{ steps.resolve.outputs.rebuild_ksu }}
       rebuild_next: ${{ steps.resolve.outputs.rebuild_next }}
-      sync_ksud: ${{ steps.resolve.outputs.sync_ksud }}
       ksu_commit: ${{ steps.resolve.outputs.ksu_commit }}
       ksu_rev: ${{ steps.resolve.outputs.ksu_rev }}
       next_commit: ${{ steps.resolve.outputs.next_commit }}
       next_rev: ${{ steps.resolve.outputs.next_rev }}
-      ksu_release_tag: ${{ steps.resolve.outputs.ksu_release_tag }}
-      next_release_tag: ${{ steps.resolve.outputs.next_release_tag }}
-      ksu_ksud_url: ${{ steps.resolve.outputs.ksu_ksud_url }}
-      ksu_apk_url: ${{ steps.resolve.outputs.ksu_apk_url }}
-      next_ksud_url: ${{ steps.resolve.outputs.next_ksud_url }}
-      next_apk_url: ${{ steps.resolve.outputs.next_apk_url }}
       last_tag: ${{ steps.resolve.outputs.last_tag }}
 
     steps:
-      - name: Resolve upstream revisions and KSUD status
+      - name: Resolve upstream revisions
         id: resolve
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
 
-          get_head_sha() {
-            local repo="$1"
-            local ref="$2"
-            gh api "repos/${repo}/commits/${ref}" --jq '.sha'
-          }
-
-          fetch_ksud() {
-            local bin_url="$1"
-            local apk_url="$2"
-            local dest="$3"
-            if [[ -n "$bin_url" ]]; then
-              curl -fsSL --retry 3 "$bin_url" -o "$dest"
-            elif [[ -n "$apk_url" ]]; then
-              local tmp
-              tmp=$(mktemp -d)
-              curl -fsSL --retry 3 "$apk_url" -o "${tmp}/app.apk"
-              unzip -p "${tmp}/app.apk" lib/arm64-v8a/libksud.so > "$dest"
-              rm -rf "$tmp"
-            else
-              echo "No ksud asset or APK found for $dest" >&2
-              return 1
-            fi
-          }
-
           KSU_REF="${{ github.event.inputs.ksu_ref || 'main' }}"
-          NEXT_REF="${{ github.event.inputs.next_ref || 'next' }}"
+          NEXT_REF="${{ github.event.inputs.next_ref || 'dev' }}"
           FORCE="${{ github.event.inputs.force_rebuild || 'false' }}"
 
-          KSU_COMMIT=$(get_head_sha "tiann/KernelSU" "$KSU_REF")
-          NEXT_COMMIT=$(get_head_sha "KernelSU-Next/KernelSU-Next" "$NEXT_REF")
+          KSU_COMMIT=$(gh api "repos/tiann/KernelSU/commits/${KSU_REF}" --jq '.sha')
+          NEXT_COMMIT=$(gh api "repos/KernelSU-Next/KernelSU-Next/commits/${NEXT_REF}" --jq '.sha')
           KSU_REV="${KSU_COMMIT:0:7}"
           NEXT_REV="${NEXT_COMMIT:0:7}"
 
@@ -108,34 +75,8 @@ jobs:
           echo "KSU:  ${PREV_KSU:-none} -> ${KSU_REV} (rebuild=${REBUILD_KSU})"
           echo "NEXT: ${PREV_NEXT:-none} -> ${NEXT_REV} (rebuild=${REBUILD_NEXT})"
 
-          # Check latest stable releases for ksud updates
-          KSU_REL=$(gh api "repos/tiann/KernelSU/releases/latest")
-          NEXT_REL=$(gh api "repos/KernelSU-Next/KernelSU-Next/releases/latest")
-
-          KSU_RELEASE_TAG=$(jq -r '.tag_name' <<< "$KSU_REL")
-          NEXT_RELEASE_TAG=$(jq -r '.tag_name' <<< "$NEXT_REL")
-          KSU_KSUD_URL=$(jq -r '[.assets[]? | select(.name=="ksud-aarch64-linux-android") | .browser_download_url][0] // ""' <<< "$KSU_REL")
-          KSU_APK_URL=$(jq -r '[.assets[]? | select(.name | endswith("-release.apk")) | .browser_download_url][0] // ""' <<< "$KSU_REL")
-          NEXT_KSUD_URL=$(jq -r '[.assets[]? | select(.name=="ksud-aarch64-linux-android") | .browser_download_url][0] // ""' <<< "$NEXT_REL")
-          NEXT_APK_URL=$(jq -r '[.assets[]? | select(.name | endswith("-release.apk")) | .browser_download_url][0] // ""' <<< "$NEXT_REL")
-
-          git clone --depth=1 "https://github.com/${KSUPATCHER_REPO}.git" ksupatcher
-          mkdir -p upstream_ksud
-          fetch_ksud "$KSU_KSUD_URL" "$KSU_APK_URL" upstream_ksud/libksud.so
-          fetch_ksud "$NEXT_KSUD_URL" "$NEXT_APK_URL" upstream_ksud/libksud_next.so
-
-          CUR_KSU="ksupatcher/app/src/main/jniLibs/arm64-v8a/libksud.so"
-          CUR_NEXT="ksupatcher/app/src/main/jniLibs/arm64-v8a/libksud_next.so"
-
-          SYNC_KSUD=false
-          if [[ ! -f "$CUR_KSU" || ! -f "$CUR_NEXT" ]]; then
-            SYNC_KSUD=true
-          elif ! cmp -s upstream_ksud/libksud.so "$CUR_KSU" || ! cmp -s upstream_ksud/libksud_next.so "$CUR_NEXT"; then
-            SYNC_KSUD=true
-          fi
-
           RUN_BUILD=false
-          if [[ "$REBUILD_KSU" == "true" || "$REBUILD_NEXT" == "true" || "$SYNC_KSUD" == "true" ]]; then
+          if [[ "$REBUILD_KSU" == "true" || "$REBUILD_NEXT" == "true" ]]; then
             RUN_BUILD=true
           fi
 
@@ -143,17 +84,10 @@ jobs:
           run_build=${RUN_BUILD}
           rebuild_ksu=${REBUILD_KSU}
           rebuild_next=${REBUILD_NEXT}
-          sync_ksud=${SYNC_KSUD}
           ksu_commit=${KSU_COMMIT}
           ksu_rev=${KSU_REV}
           next_commit=${NEXT_COMMIT}
           next_rev=${NEXT_REV}
-          ksu_release_tag=${KSU_RELEASE_TAG}
-          next_release_tag=${NEXT_RELEASE_TAG}
-          ksu_ksud_url=${KSU_KSUD_URL}
-          ksu_apk_url=${KSU_APK_URL}
-          next_ksud_url=${NEXT_KSUD_URL}
-          next_apk_url=${NEXT_APK_URL}
           last_tag=${LAST_TAG}
           EOF
 
@@ -164,13 +98,6 @@ jobs:
     container:
       image: fedora:latest
     env:
-      GH_TOKEN: ${{ secrets.GH_TOKEN }}
-      KSU_RELEASE_TAG: ${{ needs.detect.outputs.ksu_release_tag }}
-      NEXT_RELEASE_TAG: ${{ needs.detect.outputs.next_release_tag }}
-      KSU_KSUD_URL: ${{ needs.detect.outputs.ksu_ksud_url }}
-      KSU_APK_URL: ${{ needs.detect.outputs.ksu_apk_url }}
-      NEXT_KSUD_URL: ${{ needs.detect.outputs.next_ksud_url }}
-      NEXT_APK_URL: ${{ needs.detect.outputs.next_apk_url }}
       LAST_TAG: ${{ needs.detect.outputs.last_tag }}
 
     steps:
@@ -179,11 +106,10 @@ jobs:
           dnf install -y \
             gcc clang lld repo bc flex bison \
             openssl3-devel openssl3-devel-engine \
-            wget curl tar zstd bsdtar file rsync zip unzip \
-            diffutils which git jq perl gh
+            wget curl tar zstd bsdtar file rsync zip \
+            which git jq perl gh
 
       - name: Fetch kernel source
-        if: needs.detect.outputs.rebuild_ksu == 'true' || needs.detect.outputs.rebuild_next == 'true'
         run: |
           git clone --depth=1 "$KERNEL_REPO" kernel
 
@@ -211,7 +137,7 @@ jobs:
           ./clang/bin/llvm-objcopy --strip-debug drivers/kernelsu/kernelsu.ko ./kernelsu_next.ko
 
       - name: Pull unchanged module from previous release
-        if: (needs.detect.outputs.rebuild_ksu == 'true' || needs.detect.outputs.rebuild_next == 'true') && (needs.detect.outputs.rebuild_ksu != 'true' || needs.detect.outputs.rebuild_next != 'true')
+        if: needs.detect.outputs.rebuild_ksu != 'true' || needs.detect.outputs.rebuild_next != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -224,7 +150,6 @@ jobs:
           fi
 
       - name: Publish release
-        if: needs.detect.outputs.rebuild_ksu == 'true' || needs.detect.outputs.rebuild_next == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: "lkm-${{ needs.detect.outputs.ksu_rev }}+${{ needs.detect.outputs.next_rev }}"
@@ -235,47 +160,3 @@ jobs:
           make_latest: "true"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Sync KSUD binaries to ksupatcher
-        if: needs.detect.outputs.sync_ksud == 'true'
-        run: |
-          set -euo pipefail
-
-          fetch_ksud() {
-            local bin_url="$1"
-            local apk_url="$2"
-            local dest="$3"
-            if [[ -n "$bin_url" ]]; then
-              curl -fsSL --retry 3 "$bin_url" -o "$dest"
-            elif [[ -n "$apk_url" ]]; then
-              local tmp
-              tmp=$(mktemp -d)
-              curl -fsSL --retry 3 "$apk_url" -o "${tmp}/app.apk"
-              unzip -p "${tmp}/app.apk" lib/arm64-v8a/libksud.so > "$dest"
-              rm -rf "$tmp"
-            else
-              return 1
-            fi
-            chmod 0644 "$dest"
-          }
-
-          git config --global user.name "Cyber Knight"
-          git config --global user.email "cyberknight755@gmail.com"
-
-          git clone "https://${GH_USERNAME}:${GH_TOKEN}@github.com/${KSUPATCHER_REPO}.git" ksupatcher
-          cd ksupatcher
-          mkdir -p app/src/main/jniLibs/arm64-v8a
-
-          fetch_ksud "$KSU_KSUD_URL" "$KSU_APK_URL" app/src/main/jniLibs/arm64-v8a/libksud.so
-          fetch_ksud "$NEXT_KSUD_URL" "$NEXT_APK_URL" app/src/main/jniLibs/arm64-v8a/libksud_next.so
-
-          if git diff --quiet -- app/src/main/jniLibs/arm64-v8a; then
-            echo "No KSUD changes to commit."
-            exit 0
-          fi
-
-          git add app/src/main/jniLibs/arm64-v8a
-          git commit -m "ksupatcher: Update KSUD assets" \
-            -m "KernelSU: ${KSU_RELEASE_TAG}" \
-            -m "KernelSU-Next: ${NEXT_RELEASE_TAG}"
-          git push origin HEAD
